@@ -1364,6 +1364,7 @@ def lbwn(patches, names, ms, lwei, elements, starts, flux, textencoder = False):
 
     owners = {name_of(name): n for n, name in enumerate(names)}
     errormodules = []
+    emptied = []
 
     for key, vals in patches.items():
         n_vals = []
@@ -1384,10 +1385,21 @@ def lbwn(patches, names, ms, lwei, elements, starts, flux, textencoder = False):
 
             ratio, picked = ratiodealer(key.replace(".", "_"), lwei[n], elements[n], flux, textencoder)
             start = starts[n] if starts is not None else None
-            n_vals.append((ratio * ms[n] if start is None or start == 0 else 0, *v[1:]))
+            if start is None or start == 0:
+                # a zero patch is not a no-op on quantized weights, it still goes through dequantize and add
+                if ratio * ms[n] != 0:
+                    n_vals.append((ratio * ms[n], *v[1:]))
+            else:
+                n_vals.append((0, *v[1:]))
             if not picked:
                 errormodules.append(key)
-        patches[key] = n_vals
+        if n_vals:
+            patches[key] = n_vals
+        else:
+            emptied.append(key)
+
+    for key in emptied:
+        del patches[key]
 
     return errormodules
 
