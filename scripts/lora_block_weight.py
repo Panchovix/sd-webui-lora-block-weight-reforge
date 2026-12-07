@@ -939,7 +939,12 @@ def loradealer(self, prompts,lratios,elementals, extra_network_data = None, step
             name = items[0]
             te = syntaxdealer(items,"te=",1)
             unet = syntaxdealer(items,"unet=",2)
-            te,unet = multidealer(te,unet)
+            schedule = not all(w is None or isfloat(w) for w in (te, unet))
+            if schedule:
+                print(f"LoRA Block Weight: {name}: the weight is a step schedule, block weights are left out for this LoRA")
+                te = unet = None
+            else:
+                te,unet = multidealer(te,unet)
 
             weights = syntaxdealer(items,"lbw=",2) if syntaxdealer(items,"lbw=",2) is not None else syntaxdealer(items,"w=",2)
             elem = syntaxdealer(items, "lbwe=",3)
@@ -947,7 +952,9 @@ def loradealer(self, prompts,lratios,elementals, extra_network_data = None, step
             stop = syntaxdealer(items,"stop=",None)
             start, stop = stepsdealer(syntaxdealer(items,"step=",None), start, stop)
             hook_keys = reforge_hook_keys()
-            if hook_keys and is_hooked(called, hook_keys):
+            if schedule:
+                weights = elem = start = stop = None
+            elif hook_keys and is_hooked(called, hook_keys):
                 if start is not None:
                     print(f"LoRA Block Weight: {name}: start= goes to reForge's LoRA hooks as the fraction of the steps where the LoRA begins, LoRA Block Weight leaves the schedule to them")
                 if weights is not None:
@@ -1045,12 +1052,14 @@ def settolist(ls,vs):
         l.append(v)
 
 def syntaxdealer(items,target,index): #type "unet=", "x=", "lwbe=" 
+    # whole key only, so hrte= is not read as te=
+    key = target.rstrip("=")
     for item in items:
-        if target in item:
-            return item.replace(target,"")
+        if "=" in item and item.split("=", 1)[0].strip() == key:
+            return item.split("=", 1)[1]
     if index is None or index + 1> len(items): return None
     if "=" in items[index]:return None
-    return items[index] if "@" not in items[index] else 1
+    return items[index]
 
 def isfloat(t):
     try:
@@ -1101,7 +1110,7 @@ def load_loras_blocks(self, names, lwei,te,unet,elements,ltype = "lora", starts 
         self.lycoris = lycomo.loaded_lycos
         for loaded in lycomo.loaded_lycos:
             for n, name in enumerate(names):
-                if name == loaded.name:
+                if name == loaded.name and te[n] is not None:
                     lbw(loaded,lwei[n],elements[n])
                     setall(loaded,te[n],unet[n])
 
@@ -1110,7 +1119,7 @@ def load_loras_blocks(self, names, lwei,te,unet,elements,ltype = "lora", starts 
         self.networks = nets.loaded_networks
         for loaded in nets.loaded_networks:
             for n, name in enumerate(names):
-                if name == loaded.name:
+                if name == loaded.name and te[n] is not None:
                     lbw(loaded,lwei[n],elements[n])
                     setall(loaded,te[n],unet[n])
 
@@ -1407,7 +1416,7 @@ def lbwn(patches, names, ms, lwei, elements, starts, flux, textencoder = False):
                 n = seen
             seen += 1
 
-            if n >= len(ms):
+            if n >= len(ms) or ms[n] is None:
                 n_vals.append(v)
                 continue
 
@@ -1491,7 +1500,7 @@ def lbwf(after_applying_lora_patches, names, ms, lwei, elements, starts, flux):
         n = owners.get(name_of(hash[0]))
         if n is None:
             n = i
-        if n >= len(ms):
+        if n >= len(ms) or ms[n] is None:
             continue
         m, l, e = ms[n], lwei[n], elements[n]
         s = starts[n] if starts is not None else None
