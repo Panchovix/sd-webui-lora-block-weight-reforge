@@ -589,9 +589,8 @@ class Script(modules.scripts.Script):
             shared.sd_model.forge_objects_after_applying_lora.clip.patcher.forge_unpatch_model()
 
         if reforge:
+            # load_networks rebuilds from forge_objects_original once the hash is cleared
             sd_models.model_data.get_sd_model().current_lora_hash = None
-            shared.sd_model.forge_objects_after_applying_lora.unet.unpatch_model()
-            shared.sd_model.forge_objects_after_applying_lora.clip.patcher.unpatch_model()
 
         if neo:
             forget_loras()
