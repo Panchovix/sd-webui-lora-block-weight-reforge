@@ -24,7 +24,9 @@ This branch adds support for the native model families of [reForge](https://gith
 
 - The model is identified by its family name (`sd_model.family.name`), so Anima, MOSS Image and Krea2 use the DiT block list and Flux uses the Flux block list. SD1.5, SD2 and SDXL work as before.
 - On the DiT families a weight list has 61 values, in the order `CLIP, T5, IN, B00, B01, ..., B56, OUT`. `Bnn` is block nn of the transformer stack: Anima and Krea2 use `B00` to `B27`, MOSS Image uses `B00` to `B41`, and the unused positions are ignored. A list of another length is reported on the console and the LoRA is applied without block weights.
-- `start=` and `stop=` are not supported on the native families yet: the console says so and the LoRA is applied at full weight from the first step.
+- A block weight of 0 removes the patches of that block instead of leaving them at strength 0, so the weights of that block stay untouched, also on quantized models (nvfp4, fp8).
+- reForge versions with LoRA hooks read `start=`, `end=`, `schedule=`, `mask=`, `mask_strength=`, `area=` and `uncond=` on the LoRA tag themselves (`start=` is the fraction of the steps where the LoRA begins) and apply that LoRA with hooks, outside `unet.patches`. LoRA Block Weight leaves the schedule to them, says so on the console, and `lbw=` has no effect on such a LoRA. `stop=` is not supported on the native families: use `end=` of the LoRA hooks.
+- On reForge versions without LoRA hooks, `start=` and `stop=` are not supported on the native families: the console says so and the LoRA is applied at full weight from the first step.
 - After each generation only the LoRA hash is cleared, reForge rebuilds the patched model from the original on the next one.
 
 Install: `git clone https://github.com/Panchovix/sd-webui-lora-block-weight-reforge` into the `extensions` folder of reForge. The default branch is `reforge`.
