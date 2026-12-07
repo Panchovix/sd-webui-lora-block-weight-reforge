@@ -880,6 +880,22 @@ def model_kind(model):
 def native_family(model):
     return getattr(getattr(model, "family", None), "sampling_mode", None) == "native"
 
+def reforge_hook_keys():
+    """The tag keys that make reForge schedule a LoRA with comfy hooks instead
+    of unet.patches. Empty where reForge has no LoRA hooks."""
+    if not reforge:
+        return ()
+    try:
+        import extra_networks_lora
+        return tuple(getattr(extra_networks_lora, "_HOOK_KEYS", ()))
+    except Exception:
+        return ()
+
+def is_hooked(called, hook_keys):
+    positional = getattr(called, "positional", called.items)
+    named = getattr(called, "named", {})
+    return (len(positional) > 1 and "@" in str(positional[1])) or any(k in named for k in hook_keys)
+
 def resetmemory():
     try:
         import networks as nets
@@ -930,8 +946,20 @@ def loradealer(self, prompts,lratios,elementals, extra_network_data = None, step
             start = syntaxdealer(items,"start=",None)
             stop = syntaxdealer(items,"stop=",None)
             start, stop = stepsdealer(syntaxdealer(items,"step=",None), start, stop)
-            if (start is not None or stop is not None) and native_family(shared.sd_model):
-                print(f"LoRA Block Weight: {name}: start and stop are not supported on {model_kind(shared.sd_model)} yet, the LoRA is applied from the first step")
+            hook_keys = reforge_hook_keys()
+            if hook_keys and is_hooked(called, hook_keys):
+                if start is not None:
+                    print(f"LoRA Block Weight: {name}: start= goes to reForge's LoRA hooks as the fraction of the steps where the LoRA begins, LoRA Block Weight leaves the schedule to them")
+                if weights is not None:
+                    print(f"LoRA Block Weight: {name}: block weights do not apply to a LoRA that reForge schedules with hooks, it is not in unet.patches")
+                # reForge loads the diffusion model part of a hooked LoRA at strength 0, keep it that way
+                unet = 0
+                weights = elem = start = stop = None
+            elif (start is not None or stop is not None) and native_family(shared.sd_model):
+                if hook_keys:
+                    print(f"LoRA Block Weight: {name}: stop= is not supported on {model_kind(shared.sd_model)}, reForge's LoRA hooks take end= for that")
+                else:
+                    print(f"LoRA Block Weight: {name}: start and stop are not supported on {model_kind(shared.sd_model)} yet, the LoRA is applied from the first step")
                 start = stop = None
             
             if weights is not None and (weights in lratios or any(weights.count(",") == x - 1 for x in BLOCKNUMS)):
