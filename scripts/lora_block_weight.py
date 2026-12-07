@@ -859,7 +859,7 @@ def lorachecker(self):
     self.is_sd2 = type(model).__name__ == "StableDiffusion2" or getattr(model,'is_sd2', False)
     self.is_sd1 = type(model).__name__ == "StableDiffusion" or getattr(model,'is_sd1', False)
     global is_dit
-    name = type(model).__name__
+    name = model_kind(model)
     is_dit = self.is_dit = name in DIT_ENGINES
     # the DiT models take a weight list the same length as Flux
     self.is_flux = name == "Flux" or getattr(model,'is_flux', False) or self.is_dit
@@ -867,6 +867,15 @@ def lorachecker(self):
     self.log["isnet"] = self.isnet 
     self.log["isxl"] = self.is_sdxl
     self.log["islora"] = self.islora
+
+def model_kind(model):
+    """reForge loads the newer models as one NativeModel class and names the
+    family on model.family."""
+    family = getattr(model, "family", None)
+    return getattr(family, "name", None) or type(model).__name__
+
+def native_family(model):
+    return getattr(getattr(model, "family", None), "sampling_mode", None) == "native"
 
 def resetmemory():
     try:
@@ -918,6 +927,9 @@ def loradealer(self, prompts,lratios,elementals, extra_network_data = None, step
             start = syntaxdealer(items,"start=",None)
             stop = syntaxdealer(items,"stop=",None)
             start, stop = stepsdealer(syntaxdealer(items,"step=",None), start, stop)
+            if (start is not None or stop is not None) and native_family(shared.sd_model):
+                print(f"LoRA Block Weight: {name}: start and stop are not supported on {model_kind(shared.sd_model)} yet, the LoRA is applied from the first step")
+                start = stop = None
             
             if weights is not None and (weights in lratios or any(weights.count(",") == x - 1 for x in BLOCKNUMS)):
                 wei = lratios[weights] if weights in lratios else weights
@@ -933,9 +945,13 @@ def loradealer(self, prompts,lratios,elementals, extra_network_data = None, step
                     else:
                         ratios[i] = float(r)
                         
-                if not (len(ratios) == 26 or len(ratios) == 61):
-                    ratios = to26(ratios)
-                setnow = True
+                if self.is_flux and len(ratios) != len(BLOCKIDFLUX):
+                    print(f"LoRA Block Weight: {name}: lbw has {len(ratios)} values, {model_kind(shared.sd_model)} takes {len(BLOCKIDFLUX)}, the LoRA is applied without block weights")
+                    ratios = [1] * len(BLOCKIDFLUX)
+                else:
+                    if not (len(ratios) == 26 or len(ratios) == 61):
+                        ratios = to26(ratios)
+                    setnow = True
             else:
                 ratios = [1] * 61 if self.is_flux else [1] * 26
 
@@ -1075,7 +1091,7 @@ def load_loras_blocks(self, names, lwei,te,unet,elements,ltype = "lora", starts 
         lbwf(lora_patches, names, te, lwei, elements, starts, self.is_flux)
 
     elif "reforge" == ltype:
-        lbwrf(names, te, unet, lwei, elements, starts)
+        lbwrf(names, te, unet, lwei, elements, starts, self.is_flux)
 
     elif "neo" == ltype:
         lbwneo(self, names, lwei, te, unet, elements, starts)
@@ -1494,12 +1510,12 @@ def step_weights(self, step, stop):
     unet.patch_model()
 
 
-def lbwrf(names, mt, mu, lwei, elemental, starts):
+def lbwrf(names, mt, mu, lwei, elemental, starts, flux=False):
     objects = shared.sd_model.forge_objects_after_applying_lora
 
-    errormodules = lbwn(objects.unet.patches, names, mu, lwei, elemental, starts, False)
+    errormodules = lbwn(objects.unet.patches, names, mu, lwei, elemental, starts, flux)
     if objects.clip is not None:
-        errormodules += lbwn(objects.clip.patcher.patches, names, mt, lwei, elemental, None, False, textencoder = True)
+        errormodules += lbwn(objects.clip.patcher.patches, names, mt, lwei, elemental, None, flux, textencoder = True)
 
     if len(errormodules) > 0:
         print("Unknown modules:",errormodules)
