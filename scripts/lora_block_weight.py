@@ -556,6 +556,10 @@ class Script(modules.scripts.Script):
             shared.sd_model.forge_objects_after_applying_lora.unet.forge_unpatch_model()
             shared.sd_model.forge_objects_after_applying_lora.clip.patcher.forge_unpatch_model()
 
+        if reforge and useblocks:
+            # a run with LBW off keeps the hash, and load_networks would then skip the reload
+            sd_models.model_data.get_sd_model().current_lora_hash = None
+
         if neo and useblocks:
             forget_loras()
 
