@@ -19,7 +19,7 @@ import modules.shared as shared
 from modules import sd_models, images,cmd_args, extra_networks, devices, launch_utils
 from modules.shared import cmd_opts, opts, state
 from modules.processing import process_images, Processed
-from modules.script_callbacks import CFGDenoiserParams, on_cfg_denoiser, on_ui_settings
+from modules.script_callbacks import CFGDenoiserParams, on_app_started, on_cfg_denoiser, on_ui_settings
 from packaging import version
 from functools import wraps
 
@@ -202,13 +202,6 @@ class Script(modules.scripts.Script):
             lratios[l.split(":")[0]]=l.split(":")[1]
         ratiostags = [k for k in lratios.keys()]
         ratiostags = ",".join(ratiostags)
-
-        if os.environ.get('IGNORE_CMD_ARGS_ERRORS', None) is None:
-            args = cmd_args.parser.parse_args()
-        else:
-            args, _ = cmd_args.parser.parse_known_args()
-        if args.api:
-            register()
 
         with InputAccordion(True, label=self.title()) as lbw_useblocks:
             with gr.Row():
@@ -1792,6 +1785,14 @@ def ext_on_ui_settings():
         shared.opts.add_option(cur_setting_name, shared.OptionInfo(*option_info, section=section))
 
 on_ui_settings(ext_on_ui_settings)
+
+
+def _register_api_selectable(demo, app):
+    if getattr(shared.cmd_opts, "api", False) and not registerd:
+        register()
+
+
+on_app_started(_register_api_selectable)
 
 if IS_GRADIO_4:
     InputAccordionImpl.__module__ = "modules.ui_components"
