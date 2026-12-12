@@ -1,14 +1,18 @@
-function setupAccordion_m(accordion) {
+function setupAccordion_m(accordion, attempts = 100) {
     // 既に処理済みの場合はスキップ
     if (accordion.getAttribute('data-processed') === 'true') {
         return;
     }
-    accordion.setAttribute('data-processed', 'true'); // 処理済みフラグを追加
 
     var labelWrap = accordion.querySelector('.label-wrap');
     var gradioCheckbox = gradioApp().querySelector('#' + accordion.id + "-checkbox input");
+    var span = labelWrap?.querySelector('span');
+    if (!labelWrap || !gradioCheckbox || !span) {
+        if (attempts > 0) setTimeout(function() { setupAccordion_m(accordion, attempts - 1); }, 50);
+        return;
+    }
+    accordion.setAttribute('data-processed', 'true'); // 処理済みフラグを追加
     var extra = gradioApp().querySelector('#' + accordion.id + "-extra");
-    var span = labelWrap.querySelector('span');
 
     // 初期状態をGradioの状態に基づいて設定
     var visibleCheckbox = document.createElement('INPUT');
@@ -56,8 +60,17 @@ function setupAccordion_m(accordion) {
     observer.observe(gradioCheckbox, { attributes: true, attributeFilter: ['checked'] });
 }
 
-onUiLoaded(function() {
+function setupAllAccordions_m() {
     for (var accordion of gradioApp().querySelectorAll('.input-accordion-m')) {
         setupAccordion_m(accordion);
     }
-});
+}
+
+onUiLoaded(setupAllAccordions_m);
+
+if (typeof onElementMounted === "function") {
+    onElementMounted('.input-accordion-m', setupAccordion_m);
+}
+if (typeof onUiTabChange === "function") {
+    onUiTabChange(setupAllAccordions_m);
+}
