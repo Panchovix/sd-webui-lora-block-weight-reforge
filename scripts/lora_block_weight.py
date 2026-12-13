@@ -1488,9 +1488,7 @@ def forget_loras():
 
 
 def repatch(patcher):
-    """Neo remembers which set of patches is baked into the weights it has on the
-    card. Editing the dict in place does not change that mark, so the weights it
-    already merged would be kept and the block weights would do nothing."""
+    """Invalidate cached weights after changing the patch dictionary in place."""
     import uuid
 
     patcher.patches_uuid = uuid.uuid4()
@@ -1564,16 +1562,18 @@ def lbwf(after_applying_lora_patches, names, ms, lwei, elements, starts, flux):
         print("Unknown modules:", errormodules)
 
 def step_weights(self, step, stop):
-    """Rewrite the weights part way through a generation, for start and stop.
-    Both Neo and reForge merge the patches into the weights they hold, so the
-    model has to be unpatched, the patch list rewritten, and patched again."""
+    """Apply the LoRA block weights scheduled to start or stop at this step."""
     unet = shared.sd_model.forge_objects.unet
     flags = self.stopsf if stop else self.startsf
     retained = getattr(self, "lbw_indices", {})
     owners = patch_owners(self.namesf, self.uf)
 
-    unet.unpatch_model(device_to=devices.device)
+    is_dynamic = getattr(unet, "is_dynamic", None)
+    dynamic = reforge and callable(is_dynamic) and is_dynamic()
+    if not dynamic:
+        unet.unpatch_model(device_to=devices.device)
 
+    changed = False
     for key, vals in unet.patches.items():
         n_vals = []
         seen = 0
@@ -1589,15 +1589,28 @@ def step_weights(self, step, stop):
 
             if n is None or n >= len(flags) or flags[n] != step:
                 n_vals.append(v)
-            elif stop:
-                n_vals.append((0, *v[1:]))
-            else:
+                continue
+
+            strength = 0
+            if not stop:
                 ratio, _ = ratiodealer(key.replace(".", "_"), self.lf[n], self.ef[n], self.is_flux)
-                n_vals.append((ratio * self.uf[n], *v[1:]))
+                strength = ratio * self.uf[n]
+            if dynamic and strength != v[0]:
+                changed = True
+            n_vals.append((strength, *v[1:]))
         unet.patches[key] = n_vals
 
+    # A sampler can evaluate the denoiser more than once at the same step.
+    if dynamic and not changed:
+        return
+
     repatch(unet)
-    unet.patch_model()
+    if dynamic:
+        # partially_load sees the new UUID and invalidates resident weights
+        # without evicting the dynamic buffers or requesting a full load.
+        unet.partially_load(unet.load_device)
+    else:
+        unet.patch_model()
 
 
 def lbwrf(names, mt, mu, lwei, elemental, starts, flux=False, retained=None):

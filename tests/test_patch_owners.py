@@ -95,9 +95,11 @@ def test_stop_after_zero_block_removed(lbw):
     names = ["portrait", "alias"]
     registry.available_network_aliases = dict.fromkeys(names, SimpleNamespace(filename=filename))
     unet = objects.unet
-    unet.unpatch_model = lambda device_to: None
-    unet.patch_model = lambda: None
     key = "diffusion_model.input_blocks.0.weight"
+    unet.is_dynamic = lambda: True
+    unet.load_device = object()
+    loads = []
+    unet.partially_load = lambda device: loads.append((device, unet.patches_uuid, unet.patches[key][0][0]))
     unet.patches[key] = [(1, ("lora",), 1, None, None, filename)] * 2
     script = SimpleNamespace(namesf=names, uf=[1, 1], stopsf=[None, 3], lbw_indices={})
     api.lbwrf(names, [0, 0], script.uf, [[0] * 26, [0.8] * 26], ["", ""], [0, 0],
@@ -105,3 +107,87 @@ def test_stop_after_zero_block_removed(lbw):
     assert [p[0] for p in unet.patches[key]] == [0.8]
     api.step_weights(script, 3, stop=True)
     assert [p[0] for p in unet.patches[key]] == [0]
+    assert loads == [(unet.load_device, unet.patches_uuid, 0)]
+
+
+@pytest.mark.parametrize("dynamic", [False, True], ids=["classic", "dynamic"])
+@pytest.mark.parametrize("stop", [True, False], ids=["stop", "start"])
+def test_step_weights_real_patcher(lbw, monkeypatch, dynamic, stop):
+    """Set PYTHONPATH to the reForge checkout to exercise its actual patch/load methods."""
+    pytest.importorskip("modules_forge", reason="requires the reForge checkout")
+    import comfy.cli_args
+    monkeypatch.setattr(comfy.cli_args.args, "cpu", True)
+    import torch
+    import comfy.model_management
+    import comfy_aimdo.host_buffer
+    from modules_forge.unet_patcher import DynamicUnetPatcher, UnetPatcher
+    from comfy.weight_adapter.lora import LoRAAdapter
+
+    api, objects, registry = lbw
+    model = torch.nn.Module()
+    # Above Comfy's 16 KiB preload cutoff so we exercise LowVramPatch.
+    layer = torch.nn.Linear(80, 80, bias=False)
+    torch.nn.init.zeros_(layer.weight)
+    layer.comfy_cast_weights = False
+    model.diffusion_model = torch.nn.Module()
+    model.diffusion_model.input_blocks = torch.nn.ModuleList([layer])
+    cpu = torch.device("cpu")
+    unloads = []
+    if dynamic:
+        # Constructing with a CPU load device would silently return a classic
+        # patcher. A meta target keeps the tensors on CPU without a live VBAR.
+        monkeypatch.setattr(comfy_aimdo.host_buffer, "HostBuffer", lambda *args: object())
+        monkeypatch.setattr(comfy.model_management, "pinned_hostbuf_size", lambda size: 0)
+        unet = DynamicUnetPatcher(model, torch.device("meta"), cpu)
+        unet._vbar_get = lambda create=False: None
+        unet.partially_unload = lambda *args: unloads.append("weights")
+        unet.partially_unload_ram = lambda *args: unloads.append("RAM")
+    else:
+        unet = UnetPatcher(model, cpu, cpu)
+    objects.unet = unet
+    assert unet.is_dynamic() == dynamic
+
+    names = ["blender.v2.0", "3d-style-blender", "other"]
+    filename = "/models/blender.v2.0.safetensors"
+    registry.available_network_aliases = dict.fromkeys(names[:2], SimpleNamespace(filename=filename))
+    registry.available_network_aliases["other"] = SimpleNamespace(filename="/models/other.safetensors")
+    key = "diffusion_model.input_blocks.0.weight"
+    # The first occurrence is TE-only. The other LoRA stays active throughout.
+    adapter = LoRAAdapter(set(), (torch.ones(80, 1), torch.ones(1, 80), 1., None, None, None))
+    for name in names[1:]:
+        unet.add_patches({key: adapter}, filename=registry.available_network_aliases[name].filename)
+    script = SimpleNamespace(namesf=names, uf=[0, 0.9, 1], lf=[[1] * 26, [0.5] * 26, [0.25] * 26],
+                             ef=[""] * 3, is_flux=False, lbw_indices={},
+                             startsf=[None, None if stop else 2, None], stopsf=[None, 4, None])
+    api.lbwrf(names, [1, 0, 1], script.uf, script.lf, script.ef, script.startsf,
+              retained=script.lbw_indices)
+
+    def check_weight(expected):
+        weight = layer.weight.detach().clone()
+        if dynamic:
+            weight = layer.weight_lowvram_function(weight)
+        torch.testing.assert_close(weight, torch.full_like(weight, expected))
+        assert model.current_weight_patches_uuid == unet.patches_uuid
+
+    if dynamic:
+        unet.partially_load(unet.load_device)
+        layer._v_signature = object()  # stale resident weights must be invalidated
+    else:
+        unet.patch_model(device_to=cpu)
+    check_weight(0.70 if stop else 0.25)
+    before = unet.patches_uuid
+    api.step_weights(script, 4 if stop else 2, stop=stop)
+    check_weight(0.25 if stop else 0.70)
+    assert unet.patches_uuid != before
+    assert not unloads
+    if dynamic:
+        assert layer._v_signature is None
+        assert model.device == unet.load_device
+        # Repeated CFG evaluations must leave the refreshed cache intact.
+        refreshed = unet.patches_uuid
+        signature = layer._v_signature = object()
+        api.step_weights(script, 4 if stop else 2, stop=stop)
+        assert unet.patches_uuid == refreshed
+        assert layer._v_signature is signature
+        assert not unloads
+        check_weight(0.25 if stop else 0.70)
