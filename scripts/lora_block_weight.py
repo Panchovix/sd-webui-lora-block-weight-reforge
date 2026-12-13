@@ -1124,7 +1124,10 @@ def load_loras_blocks(self, names, lwei,te,unet,elements,ltype = "lora", starts 
         lbwf(lora_patches, names, te, lwei, elements, starts, self.is_flux)
 
     elif "reforge" == ltype:
-        lbwrf(names, te, unet, lwei, elements, starts, self.is_flux)
+        # A zero block can remove one occurrence before the next stop/start.
+        self.lbw_indices = {}
+        retained = self.lbw_indices if any(self.startsf) or any(self.stopsf) else None
+        lbwrf(names, te, unet, lwei, elements, starts, self.is_flux, retained=retained)
 
     elif "neo" == ltype:
         lbwneo(self, names, lwei, te, unet, elements, starts)
@@ -1350,6 +1353,44 @@ def name_of(filename):
     return os.path.splitext(os.path.basename(filename))[0].lower() if filename else None
 
 
+def patch_owners(names, strengths):
+    """Use the same filename as reForge's load_networks, including metadata aliases."""
+    if not reforge:
+        return {name_of(name): n for n, name in enumerate(names)}
+
+    import networks
+
+    owners = {}
+    for n, name in enumerate(names):
+        # reForge skips zero-strength sides independently for each occurrence.
+        if strengths[n] == 0:
+            continue
+        registry = (networks.available_networks if name.lower() in networks.forbidden_network_aliases
+                    else networks.available_network_aliases)
+        entry = registry.get(name)
+        if entry is not None:
+            # load_lora_for_models tags patches with this exact path. A basename
+            # can collide across directories, and the prompt may contain dots.
+            key = entry.filename
+        else:
+            key = name_of(name)
+        owners.setdefault(key, []).append(n)
+    return owners
+
+
+def patch_index(owners, patch, position, occurrences):
+    owner = patch_owner(patch)
+    if reforge and owner:
+        # A tagged patch outside this prompt must not inherit another LoRA's weights.
+        indices = owners.get(owner, owners.get(name_of(owner), ()))
+        i = occurrences.get(owner, 0)
+        occurrences[owner] = i + 1
+        return indices[i] if i < len(indices) else None
+    if reforge:
+        return position
+    return owners.get(name_of(owner), position)
+
+
 def hook_reforge_lora_owner():
     """reForge does not hand add_patches the file name, but the function that
     calls it is given one, so tag whatever it just added."""
@@ -1383,7 +1424,7 @@ def tag_new_patches(patcher, before, filename):
                 vals[i] = (*vals[i], filename)
 
 
-def lbwn(patches, names, ms, lwei, elements, starts, flux, textencoder = False):
+def lbwn(patches, names, ms, lwei, elements, starts, flux, textencoder = False, retained=None):
     """Apply the block weights to a flat dict of patches, the shape both Forge
     Neo and reForge use. Each patch is matched to its LoRA by the file it came
     from; where that is not recorded it falls back to the order the patches were
@@ -1392,24 +1433,25 @@ def lbwn(patches, names, ms, lwei, elements, starts, flux, textencoder = False):
     if patches is None:
         return []
 
-    owners = {name_of(name): n for n, name in enumerate(names)}
+    owners = patch_owners(names, ms)
     errormodules = []
     emptied = []
 
     for key, vals in patches.items():
         n_vals = []
         seen = 0
+        occurrences = {}
         for v in vals:
             if patch_kind(v) not in LORAS:
                 n_vals.append(v)
                 continue
 
-            n = owners.get(name_of(patch_owner(v)))
-            if n is None:
-                n = seen
+            n = patch_index(owners, v, seen, occurrences)
             seen += 1
 
-            if n >= len(ms) or ms[n] is None:
+            if retained is not None:
+                retained.setdefault(key, []).append(n)
+            if n is None or n >= len(ms) or ms[n] is None:
                 n_vals.append(v)
                 continue
 
@@ -1419,6 +1461,8 @@ def lbwn(patches, names, ms, lwei, elements, starts, flux, textencoder = False):
                 # a zero patch is not a no-op on quantized weights, it still goes through dequantize and add
                 if ratio * ms[n] != 0:
                     n_vals.append((ratio * ms[n], *v[1:]))
+                elif retained is not None:
+                    retained[key].pop()
             else:
                 n_vals.append((0, *v[1:]))
             if not picked:
@@ -1525,24 +1569,25 @@ def step_weights(self, step, stop):
     model has to be unpatched, the patch list rewritten, and patched again."""
     unet = shared.sd_model.forge_objects.unet
     flags = self.stopsf if stop else self.startsf
-    owners = {name_of(name): n for n, name in enumerate(self.namesf)}
+    retained = getattr(self, "lbw_indices", {})
+    owners = patch_owners(self.namesf, self.uf)
 
     unet.unpatch_model(device_to=devices.device)
 
     for key, vals in unet.patches.items():
         n_vals = []
         seen = 0
+        occurrences = {}
         for v in vals:
             if patch_kind(v) not in LORAS:
                 n_vals.append(v)
                 continue
 
-            n = owners.get(name_of(patch_owner(v)))
-            if n is None:
-                n = seen
+            indices = retained.get(key, ())
+            n = indices[seen] if seen < len(indices) else patch_index(owners, v, seen, occurrences)
             seen += 1
 
-            if n >= len(flags) or flags[n] != step:
+            if n is None or n >= len(flags) or flags[n] != step:
                 n_vals.append(v)
             elif stop:
                 n_vals.append((0, *v[1:]))
@@ -1555,10 +1600,10 @@ def step_weights(self, step, stop):
     unet.patch_model()
 
 
-def lbwrf(names, mt, mu, lwei, elemental, starts, flux=False):
+def lbwrf(names, mt, mu, lwei, elemental, starts, flux=False, retained=None):
     objects = shared.sd_model.forge_objects_after_applying_lora
 
-    errormodules = lbwn(objects.unet.patches, names, mu, lwei, elemental, starts, flux)
+    errormodules = lbwn(objects.unet.patches, names, mu, lwei, elemental, starts, flux, retained=retained)
     if objects.clip is not None:
         errormodules += lbwn(objects.clip.patcher.patches, names, mt, lwei, elemental, None, flux, textencoder = True)
 
