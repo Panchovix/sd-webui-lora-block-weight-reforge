@@ -44,11 +44,23 @@ prompts = ""
 xyelem = ""
 princ = False
 
+import importlib.util
+
+def _detect_webui():
+    try:
+        tag = launch_utils.git_tag() or ""
+    except Exception:
+        tag = ""
+    if importlib.util.find_spec("backend") is not None:
+        is_neo = tag.startswith("neo") or importlib.util.find_spec("modules.lowvram") is None
+        return (not is_neo), False, is_neo
+    if importlib.util.find_spec("modules_forge.native_pipeline") is not None or importlib.util.find_spec("modules_forge.forge_version") is not None:
+        return False, True, False
+    return tag[0:2] == "f2", tag[0:2] == "f1" or tag == "classic", tag.startswith("neo")
+
 try:
-    forge = launch_utils.git_tag()[0:2] == "f2"
-    reforge = launch_utils.git_tag()[0:2] == "f1" or launch_utils.git_tag() == "classic"
-    neo = launch_utils.git_tag().startswith("neo")
-except:
+    forge, reforge, neo = _detect_webui()
+except Exception:
     forge = reforge = neo = False
 
 BLOCKID26=["BASE","IN00","IN01","IN02","IN03","IN04","IN05","IN06","IN07","IN08","IN09","IN10","IN11","M00","OUT00","OUT01","OUT02","OUT03","OUT04","OUT05","OUT06","OUT07","OUT08","OUT09","OUT10","OUT11"]
